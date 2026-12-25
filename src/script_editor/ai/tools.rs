@@ -275,16 +275,53 @@ fn call(path: &Path, op: BufferOp) -> Result<Value> {
         .map_err(|message| anyhow!(message))
 }
 
-/// Whether `path` stands for a file the call is bound to. Callers that have
-/// none pass a path all the same: a folder (the tool panel, the project root)
-/// or a name without extension that does not exist (the MCP server). A missing
-/// file with an extension counts, so the call fails on it instead of landing
-/// in another file.
-fn names_a_file(path: &Path) -> bool {
-    match vfs::metadata(path) {
+/// The text of a closed file, for a tool about to open it. A file that cannot
+/// be read would open as an empty document, and saving that loses the file.
+fn closed_text(path: &Path) -> Result<String> {
+    vfs::read_to_string(path).map_err(|error| {
+        anyhow!(
+            "{} could not be read, so it was not opened: {error}",
+            path.display()
+        )
+    })
+}
+
+/// The path under which an editor holds the file `path`, which may be spelled
+/// another way (through a junction or link).
+fn open_as(path: &Path) -> Option<PathBuf> {
+    let open: Vec<PathBuf> = {
+        let map = senders().lock().ok()?;
+        if let Some((open, _)) = map.get(&key(path)) {
+            return Some(open.clone());
+        }
+        map.values().map(|(open, _)| open.clone()).collect()
+    };
+    let wanted = key(&vfs::canonicalize(path).ok()?);
+    open.into_iter()
+        .find(|open| vfs::canonicalize(open).is_ok_and(|open| key(&open) == wanted))
+}
+
+/// The file `path` binds a call to, open or not. Callers that have none pass a
+/// path all the same: a folder (the tool panel, the project's `root`) or a name
+/// without extension that does not exist (the MCP server). A missing file with
+/// an extension counts, so the call does not land in another file.
+fn bound_file(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    let path = match root {
+        Some(root) if path.is_relative() && !vfs::is_cloud_path(path) => root.join(path),
+        _ => path.to_path_buf(),
+    };
+    if let Some(open) = open_as(&path) {
+        return Some(open);
+    }
+    // Not every provider knows the root itself, and its name may have a dot.
+    if root.is_some_and(|root| root == path) {
+        return None;
+    }
+    let is_file = match vfs::metadata(&path) {
         Ok(meta) => !meta.is_dir,
         Err(_) => path.extension().is_some(),
-    }
+    };
+    is_file.then(|| plugin_editor_api::strip_verbatim(path))
 }
 
 /// The file a call is about: its `path` argument, else the file the chat is
@@ -294,8 +331,9 @@ fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
         return Ok(PathBuf::from(path));
     }
     if let Some(path) = &ctx.current_file {
-        if is_open(path) || names_a_file(path) {
-            return Ok(path.clone());
+        let root = engine_state::get_project_path().map(PathBuf::from);
+        if let Some(bound) = bound_file(path, root.as_deref()) {
+            return Ok(bound);
         }
     }
     let map = senders()
@@ -469,6 +507,10 @@ fn registry() -> &'static ToolRegistry {
                     .to_owned();
                 // Open first so the review has a view to land in; validated
                 // arguments above mean a bad proposal never pops a tab.
+                if !is_open(&path) {
+                    apply_line_edit(&closed_text(&path)?, start_line, end_line, &new_text)
+                        .map_err(|message| anyhow!(message))?;
+                }
                 ensure_open(&path)?;
                 call(
                     &path,
@@ -504,6 +546,10 @@ fn registry() -> &'static ToolRegistry {
                     .and_then(Value::as_str)
                     .ok_or_else(|| anyhow!("`content` is required."))?
                     .to_owned();
+                // A file that does not exist yet is created by the review.
+                if !is_open(&path) && vfs::exists(&path).unwrap_or(true) {
+                    closed_text(&path)?;
+                }
                 ensure_open(&path)?;
                 call(&path, BufferOp::ProposeFile { content })
             })
@@ -525,6 +571,9 @@ fn registry() -> &'static ToolRegistry {
                 let path = target(ctx, &args)?;
                 let line = line_arg(&args, "line")?.ok_or_else(|| anyhow!("`line` is required."))?;
                 let column = line_arg(&args, "column")?.unwrap_or(1);
+                if !is_open(&path) {
+                    closed_text(&path)?;
+                }
                 ensure_open(&path)?;
                 call(&path, BufferOp::GoTo { line, column })
             })
@@ -752,6 +801,23 @@ mod tests {
             .any(|tool| tool.name == "code_editor_propose_edit"));
         assert!(capabilities_for_file(Path::new("x.rs")).len() >= 7);
         assert!(capabilities_for_file(Path::new("x.png")).is_empty());
+    }
+
+    #[test]
+    fn a_bound_path_is_a_file_of_the_project_or_nothing() {
+        let _guard = lock_tests();
+        let root = std::env::temp_dir().join("pulsar_ai_tools_no_such.project");
+        let bound = |path: &Path| bound_file(path, Some(&root));
+        assert_eq!(bound(Path::new("src/a.rs")), Some(root.join("src/a.rs")));
+        assert_eq!(bound(&root), None);
+        assert_eq!(bound(Path::new("")), None);
+        assert_eq!(bound(&root.join(".pulsar").join("mcp-call")), None);
+        if cfg!(windows) {
+            assert_eq!(
+                bound(Path::new(r"\\?\C:\Game\a.rs")),
+                Some(PathBuf::from(r"C:\Game\a.rs"))
+            );
+        }
     }
 
     #[test]

@@ -451,10 +451,54 @@ mod tests {
     #[gpui::test]
     fn a_missing_bound_file_is_not_replaced_by_the_open_one(cx: &mut TestAppContext) {
         let _guard = lock_tests();
-        let (_editor, open, cx) = open_editor(cx, "bound_missing");
+        let (editor, open, cx) = open_editor(cx, "bound_missing");
         let missing = open.with_file_name("missing.rs");
         let read = run_tool(cx, &missing, "code_editor_read", json!({}));
         assert!(read.unwrap_err().contains("could not be read from disk"));
+        let edit = run_tool(cx, &missing, "code_editor_propose_edit", edit_line_two());
+        assert!(edit.unwrap_err().contains("was not opened"));
+        assert!(editor.read_with(cx, |editor, _| editor.view_for(&missing).is_none()));
+    }
+
+    /// Opened, it would show as an empty document, and saving that loses it.
+    #[gpui::test]
+    fn a_bound_file_that_is_not_text_is_not_opened(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "bound_binary");
+        let binary = open.with_file_name("binary.rs");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+        for (tool, args) in [
+            ("code_editor_replace_file", json!({ "content": "x" })),
+            ("code_editor_go_to", json!({ "line": 1 })),
+        ] {
+            let error = run_tool(cx, &binary, tool, args).unwrap_err();
+            assert!(error.contains("was not opened"), "{tool}: {error}");
+        }
+        assert!(editor.read_with(cx, |editor, _| editor.view_for(&binary).is_none()));
+    }
+
+    #[gpui::test]
+    fn a_refused_edit_does_not_open_the_bound_file(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "bound_refused");
+        let bound = open.with_file_name("bound.rs");
+        std::fs::write(&bound, SOURCE).unwrap();
+        let args = json!({ "start_line": 2, "end_line": 40, "new_text": "x" });
+        let error = run_tool(cx, &bound, "code_editor_propose_edit", args).unwrap_err();
+        assert!(error.contains("past the end"), "{error}");
+        assert!(editor.read_with(cx, |editor, _| editor.view_for(&bound).is_none()));
+    }
+
+    /// As through a junction or link: one file, two spellings.
+    #[gpui::test]
+    fn a_bound_file_open_under_another_spelling_is_that_tab(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (_editor, open, cx) = open_editor(cx, "bound_spelling");
+        let folder = open.with_file_name("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let bound = folder.join("..").join("sample.rs");
+        let read = run_tool(cx, &bound, "code_editor_read", json!({})).unwrap();
+        assert_eq!(read["source"], "buffer");
     }
 
     /// What the tool panel and the MCP server pass when no file is bound.
