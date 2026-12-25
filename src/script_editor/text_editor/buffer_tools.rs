@@ -585,8 +585,10 @@ mod tests {
         let (_editor, outside, cx) = open_editor(cx, "outside_open");
         let project = outside.with_file_name("game");
         std::fs::create_dir_all(&project).unwrap();
-        *test_project() = Some(project);
-        for (tool, args) in tools_on(&outside) {
+        *test_project() = Some(project.clone());
+        // Also by another spelling, as through a junction or link.
+        let respelled = project.join("..").join("sample.rs");
+        for (tool, args) in tools_on(&outside).into_iter().chain(tools_on(&respelled)) {
             // The second proposal waits for the first: it did reach the file.
             if let Err(error) = run_tool(cx, &outside, tool, args) {
                 assert!(error.contains("already waiting"), "{tool}: {error}");

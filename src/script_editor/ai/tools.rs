@@ -375,7 +375,8 @@ fn bound_file(path: &Path, root: Option<&Path>) -> Option<PathBuf> {
 /// bound to (open or not), else the only open file.
 fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
     if let Some(path) = args.get("path").and_then(Value::as_str) {
-        return Ok(PathBuf::from(path));
+        let path = PathBuf::from(path);
+        return Ok(open_as(&path).unwrap_or(path));
     }
     if let Some(path) = &ctx.current_file {
         let root = project_root();
