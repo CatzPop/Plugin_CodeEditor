@@ -286,6 +286,17 @@ fn closed_text(path: &Path) -> Result<String> {
     })
 }
 
+/// `path` with links resolved. An open file may not be on disk (yet): then
+/// its folder is resolved.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    vfs::canonicalize(path)
+        .or_else(|error| match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) => Ok(vfs::canonicalize(folder)?.join(name)),
+            _ => Err(error),
+        })
+        .ok()
+}
+
 /// The path under which an editor holds the file `path`, which may be spelled
 /// another way (through a junction or link).
 fn open_as(path: &Path) -> Option<PathBuf> {
@@ -296,9 +307,9 @@ fn open_as(path: &Path) -> Option<PathBuf> {
         }
         map.values().map(|(open, _)| open.clone()).collect()
     };
-    let wanted = key(&vfs::canonicalize(path).ok()?);
+    let wanted = key(&resolved(path)?);
     open.into_iter()
-        .find(|open| vfs::canonicalize(open).is_ok_and(|open| key(&open) == wanted))
+        .find(|open| resolved(open).is_some_and(|open| key(&open) == wanted))
 }
 
 /// The file `path` binds a call to, open or not. Callers that have none pass a
@@ -508,6 +519,12 @@ fn registry() -> &'static ToolRegistry {
                 // Open first so the review has a view to land in; validated
                 // arguments above mean a bad proposal never pops a tab.
                 if !is_open(&path) {
+                    if !vfs::exists(&path).unwrap_or(true) {
+                        bail!(
+                            "{} does not exist. Use code_editor_replace_file to propose a new file.",
+                            path.display()
+                        );
+                    }
                     apply_line_edit(&closed_text(&path)?, start_line, end_line, &new_text)
                         .map_err(|message| anyhow!(message))?;
                 }

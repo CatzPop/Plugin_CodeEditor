@@ -456,7 +456,7 @@ mod tests {
         let read = run_tool(cx, &missing, "code_editor_read", json!({}));
         assert!(read.unwrap_err().contains("could not be read from disk"));
         let edit = run_tool(cx, &missing, "code_editor_propose_edit", edit_line_two());
-        assert!(edit.unwrap_err().contains("was not opened"));
+        assert!(edit.unwrap_err().contains("code_editor_replace_file"));
         assert!(editor.read_with(cx, |editor, _| editor.view_for(&missing).is_none()));
     }
 
@@ -497,6 +497,10 @@ mod tests {
         let folder = open.with_file_name("folder");
         std::fs::create_dir_all(&folder).unwrap();
         let bound = folder.join("..").join("sample.rs");
+        let read = run_tool(cx, &bound, "code_editor_read", json!({})).unwrap();
+        assert_eq!(read["source"], "buffer");
+        // Also when the open file is not on disk.
+        std::fs::remove_file(&open).unwrap();
         let read = run_tool(cx, &bound, "code_editor_read", json!({})).unwrap();
         assert_eq!(read["source"], "buffer");
     }
