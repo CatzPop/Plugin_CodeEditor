@@ -200,9 +200,15 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 pub(crate) fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
-    TEST_LOCK
+    let guard = TEST_LOCK
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // An editor is released after its test let go of the lock, or never when
+    // the test failed: its files are not open for the next one.
+    if let Ok(mut map) = senders().lock() {
+        map.clear();
+    }
+    guard
 }
 
 /// Reads a file that is not open in any editor straight from disk. A closed
@@ -269,17 +275,26 @@ fn call(path: &Path, op: BufferOp) -> Result<Value> {
         .map_err(|message| anyhow!(message))
 }
 
+/// Whether `path` stands for a file the call is bound to. Callers that have
+/// none pass a path all the same: a folder (the tool panel, the project root)
+/// or a name without extension that does not exist (the MCP server). A missing
+/// file with an extension counts, so the call fails on it instead of landing
+/// in another file.
+fn names_a_file(path: &Path) -> bool {
+    match vfs::metadata(path) {
+        Ok(meta) => !meta.is_dir,
+        Err(_) => path.extension().is_some(),
+    }
+}
+
 /// The file a call is about: its `path` argument, else the file the chat is
-/// bound to, else the only open file.
+/// bound to (open or not), else the only open file.
 fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
     if let Some(path) = args.get("path").and_then(Value::as_str) {
         return Ok(PathBuf::from(path));
     }
     if let Some(path) = &ctx.current_file {
-        if senders()
-            .lock()
-            .is_ok_and(|map| map.contains_key(&key(path)))
-        {
+        if is_open(path) || names_a_file(path) {
             return Ok(path.clone());
         }
     }
@@ -289,13 +304,7 @@ fn target(ctx: &ToolContext, args: &Value) -> Result<PathBuf> {
     let mut paths = map.values().map(|(path, _)| path);
     match (paths.next(), paths.next()) {
         (Some(only), None) => Ok(only.clone()),
-        // Nothing is open: the file the chat is bound to is still a valid
-        // target — reads come from disk and proposals open it first. Only when
-        // there is no bound file either is this an error.
-        (None, _) => ctx
-            .current_file
-            .clone()
-            .ok_or_else(|| anyhow!("No file is open in the code editor.")),
+        (None, _) => bail!("No file is open in the code editor."),
         _ => bail!("Several files are open; pass `path` (see code_editor_list_open_files)."),
     }
 }
@@ -743,6 +752,14 @@ mod tests {
             .any(|tool| tool.name == "code_editor_propose_edit"));
         assert!(capabilities_for_file(Path::new("x.rs")).len() >= 7);
         assert!(capabilities_for_file(Path::new("x.png")).is_empty());
+    }
+
+    #[test]
+    fn with_nothing_bound_or_open_the_tools_say_so() {
+        let _guard = lock_tests();
+        let unbound = std::env::temp_dir().join(".pulsar").join("mcp-call");
+        let error = execute_ai_tool(&unbound, "code_editor_read", json!({})).unwrap_err();
+        assert!(error.to_string().contains("No file is open"), "{error}");
     }
 
     #[test]

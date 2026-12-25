@@ -422,4 +422,60 @@ mod tests {
         cx.run_until_parked();
         assert!(editor.read_with(cx, |editor, _| editor.view_for(&new).is_some()));
     }
+
+    fn edit_line_two() -> Value {
+        json!({ "start_line": 2, "end_line": 2, "new_text": "fn b() -> u8 { 1 }" })
+    }
+
+    #[gpui::test]
+    fn a_closed_bound_file_wins_over_the_open_one(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "bound_closed");
+        let bound = open.with_file_name("bound.rs");
+        std::fs::write(&bound, "fn x() {}\nfn y() {}\n").unwrap();
+
+        let read = run_tool(cx, &bound, "code_editor_read", json!({})).unwrap();
+        assert_eq!(read["source"], "disk");
+        assert_eq!(read["text"], "    1  fn x() {}\n    2  fn y() {}\n");
+
+        run_tool(cx, &bound, "code_editor_propose_edit", edit_line_two()).unwrap();
+        let view = |path: &Path, cx: &mut VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.view_for(path).unwrap())
+        };
+        let (bound, open) = (view(&bound, cx), view(&open, cx));
+        assert!(bound.read_with(cx, |view, _| view.is_reviewing()));
+        assert!(!open.read_with(cx, |view, _| view.is_reviewing()));
+        assert_eq!(open.read_with(cx, |view, _| view.text()), SOURCE);
+    }
+
+    #[gpui::test]
+    fn a_missing_bound_file_is_not_replaced_by_the_open_one(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (_editor, open, cx) = open_editor(cx, "bound_missing");
+        let missing = open.with_file_name("missing.rs");
+        let read = run_tool(cx, &missing, "code_editor_read", json!({}));
+        assert!(read.unwrap_err().contains("could not be read from disk"));
+    }
+
+    /// What the tool panel and the MCP server pass when no file is bound.
+    #[gpui::test]
+    fn without_a_bound_file_the_only_open_one_is_used(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, open, cx) = open_editor(cx, "unbound");
+        let folder = open.with_file_name("my.project");
+        std::fs::create_dir_all(&folder).unwrap();
+        for unbound in [folder.join(".pulsar").join("mcp-call"), folder] {
+            let read = run_tool(cx, &unbound, "code_editor_read", json!({})).unwrap();
+            assert_eq!(read["source"], "buffer", "{}", unbound.display());
+        }
+        run_tool(
+            cx,
+            Path::new(""),
+            "code_editor_propose_edit",
+            edit_line_two(),
+        )
+        .unwrap();
+        let view = editor.read_with(cx, |editor, _| editor.view_for(&open).unwrap());
+        assert!(view.read_with(cx, |view, _| view.is_reviewing()));
+    }
 }
