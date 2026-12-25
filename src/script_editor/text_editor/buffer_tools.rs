@@ -221,7 +221,7 @@ impl TextEditor {
 mod tests {
     use super::*;
     use crate::script_editor::ai::tools::execute_ai_tool;
-    use crate::script_editor::ai::tools::lock_tests;
+    use crate::script_editor::ai::tools::{lock_tests, test_project};
     // `super::*` brings in `gpui::*`, whose `test` attribute would shadow the
     // built-in one that `#[gpui::test]` expands to, and recurse.
     use core::prelude::v1::test;
@@ -525,5 +525,91 @@ mod tests {
         .unwrap();
         let view = editor.read_with(cx, |editor, _| editor.view_for(&open).unwrap());
         assert!(view.read_with(cx, |view, _| view.is_reviewing()));
+    }
+
+    /// The tools on `path`, with the arguments each needs.
+    fn tools_on(path: &Path) -> [(&'static str, Value); 4] {
+        let path = path.display().to_string();
+        [
+            ("code_editor_read", json!({ "path": path })),
+            ("code_editor_go_to", json!({ "path": path, "line": 1 })),
+            (
+                "code_editor_propose_edit",
+                json!({ "path": path, "start_line": 1, "end_line": 1, "new_text": "x" }),
+            ),
+            (
+                "code_editor_replace_file",
+                json!({ "path": path, "content": "x" }),
+            ),
+        ]
+    }
+
+    #[gpui::test]
+    fn a_closed_file_outside_the_project_is_not_opened(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, bound, cx) = open_editor(cx, "outside");
+        let project = bound.with_file_name("game");
+        std::fs::create_dir_all(&project).unwrap();
+        // A folder whose name only starts like the project's.
+        let beside = bound.with_file_name("game2");
+        std::fs::create_dir_all(&beside).unwrap();
+        *test_project() = Some(project.clone());
+        for outside in [
+            bound.with_file_name("outside.rs"),
+            beside.join("outside.rs"),
+            project.join("..").join("outside.rs"),
+        ] {
+            std::fs::write(&outside, SOURCE).unwrap();
+            for on_disk in [true, false] {
+                if !on_disk {
+                    std::fs::remove_file(&outside).unwrap();
+                }
+                for (tool, args) in tools_on(&outside) {
+                    let result = run_tool(cx, &bound, tool, args);
+                    let case = format!("{tool} {} on disk: {on_disk}", outside.display());
+                    let error = result.expect_err(&case);
+                    assert!(
+                        error.contains("outside the open project"),
+                        "{case}: {error}"
+                    );
+                    let open = editor.read_with(cx, |editor, _| editor.view_for(&outside));
+                    assert!(open.is_none(), "{case}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_file_the_user_opened_from_outside_stays_usable(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (_editor, outside, cx) = open_editor(cx, "outside_open");
+        let project = outside.with_file_name("game");
+        std::fs::create_dir_all(&project).unwrap();
+        *test_project() = Some(project);
+        for (tool, args) in tools_on(&outside) {
+            // The second proposal waits for the first: it did reach the file.
+            if let Err(error) = run_tool(cx, &outside, tool, args) {
+                assert!(error.contains("already waiting"), "{tool}: {error}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn files_of_the_project_open_also_before_they_exist(cx: &mut TestAppContext) {
+        let _guard = lock_tests();
+        let (editor, bound, cx) = open_editor(cx, "inside");
+        let project = bound.with_file_name("game");
+        std::fs::create_dir_all(&project).unwrap();
+        *test_project() = Some(project.clone());
+        let closed = project.join("closed.rs");
+        std::fs::write(&closed, SOURCE).unwrap();
+        let [_, (go_to, args), ..] = tools_on(&closed);
+        run_tool(cx, &bound, go_to, args).unwrap();
+        let new = project.join("new_folder").join("new.rs");
+        let [.., (replace, args)] = tools_on(&new);
+        run_tool(cx, &bound, replace, args).unwrap();
+        for path in [&closed, &new] {
+            assert!(editor.read_with(cx, |editor, _| editor.view_for(path).is_some()));
+        }
     }
 }
