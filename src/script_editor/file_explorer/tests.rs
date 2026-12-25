@@ -131,6 +131,57 @@ fn a_delete_closes_a_clean_tab_and_keeps_unsaved_edits(cx: &mut TestAppContext) 
     close(editor, cx);
 }
 
+#[gpui::test]
+fn new_and_pasted_files_take_no_name_of_an_open_tab(cx: &mut TestAppContext) {
+    let _guard = lock_tests();
+    cx.update(|cx| ui::init(cx));
+    let files = ["new_file.rs", "x/new_file.txt", "x/a.txt", "x/y/b.txt"];
+    let root = project("held", &files);
+    for file in ["a.txt", "y/b.txt"] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "other").unwrap();
+    }
+    let x = root.join("x");
+    let open: Vec<PathBuf> = files
+        .iter()
+        .map(|file| {
+            file.split('/')
+                .fold(root.clone(), |path, name| path.join(name))
+        })
+        .collect();
+    let (editor, cx) = open_tabs(&open, cx);
+    for path in &open {
+        type_into(&editor, path, "mine ", cx);
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_dir(x.join("y")).unwrap();
+
+    explore(&editor, cx, |explorer, window, cx| {
+        explorer.project_root = Some(root.clone());
+        explorer.create_new_file(window, cx);
+        explorer.create_file_in_directory(x.clone(), window, cx);
+        explorer.finish_rename_session(cx);
+        for source in ["a.txt", "y"] {
+            explorer.copy_file(root.join(source), window, cx);
+            explorer.paste_file(x.clone(), window, cx);
+        }
+    });
+    for path in &open {
+        assert!(!path.exists(), "{path:?} is held by its tab");
+        assert!(tab(&editor, path, cx).is_some());
+    }
+    for (file, text) in [
+        ("new_file copy.rs", ""),
+        ("x/new_file copy.txt", ""),
+        ("x/a copy.txt", "other"),
+        ("x/y copy/b.txt", "other"),
+    ] {
+        assert_eq!(read(&root.join(file)), text, "{file}");
+    }
+    close(editor, cx);
+}
+
 /// A rename to `name` is refused: the input stays open, marked.
 fn assert_rename_refused(
     editor: &Entity<ScriptEditor>,

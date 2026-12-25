@@ -448,7 +448,7 @@ impl FileExplorer {
 
     fn create_new_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(root) = &self.project_root {
-            let new_path = free_name_in(root, "new_file.rs");
+            let new_path = free_name_in(root, "new_file.rs", cx);
 
             // Create the file
             if let Ok(_) = vfs::create_file(&new_path, b"") {
@@ -534,7 +534,7 @@ impl FileExplorer {
                     }
                 }
                 ClipboardOperation::Copy => {
-                    let dest_path = free_name_in(&target_dir, file_name);
+                    let dest_path = free_name_in(&target_dir, file_name, cx);
                     if target_dir.starts_with(source_path) {
                         // The copy would be in the folder being copied, without end.
                         tracing::warn!("⚠️ Cannot paste {:?} into itself", source_path);
@@ -821,7 +821,7 @@ impl FileExplorer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let new_path = free_name_in(&dir_path, "new_file.txt");
+        let new_path = free_name_in(&dir_path, "new_file.txt", cx);
 
         // Create the file
         if let Ok(_) = vfs::create_file(&new_path, b"") {
@@ -1235,8 +1235,9 @@ impl Focusable for FileExplorer {
     }
 }
 
-/// `name` in `folder`, or `<stem> copy[ n].<ext>` there when `name` is taken.
-fn free_name_in(folder: &Path, name: &str) -> PathBuf {
+/// `name` in `folder`, or `<stem> copy[ n].<ext>` there when `name` is taken: by
+/// a file, or by a tab that outlived its file and would replace it when saved.
+fn free_name_in(folder: &Path, name: &str, cx: &App) -> PathBuf {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
         _ => (name, String::new()),
@@ -1248,7 +1249,7 @@ fn free_name_in(folder: &Path, name: &str) -> PathBuf {
     std::iter::once(name.to_string())
         .chain(copies)
         .map(|name| folder.join(name))
-        .find(|path| !vfs::exists(path).unwrap_or(false))
+        .find(|path| !vfs::exists(path).unwrap_or(false) && moves::open_in(path, cx).is_none())
         .expect("some copy name is free")
 }
 
