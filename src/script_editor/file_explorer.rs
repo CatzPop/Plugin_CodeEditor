@@ -167,10 +167,13 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// Why `from` must not be renamed to `to`: it would replace another file, on
-/// disk or with unsaved edits in a tab.
+/// disk or with unsaved edits in a tab, or another editor has it open.
 fn move_refused(from: &Path, to: &Path, cx: &App) -> Option<String> {
     if let Some(unsaved) = moves::unsaved_at(from, to, cx) {
         return Some(format!("{} has unsaved changes", unsaved.display()));
+    }
+    if let Some(reason) = ui_common::file_tabs::rename_refused(from, cx) {
+        return Some(reason);
     }
     let taken = vfs::exists(to).unwrap_or(true) && !same_file(from, to);
     taken.then(|| format!("{} already exists", to.display()))
@@ -523,11 +526,13 @@ impl FileExplorer {
                 ClipboardOperation::Cut => {
                     if let Some(reason) = move_refused(source_path, &dest_path, cx) {
                         tracing::warn!("⚠️ Move refused: {}", reason);
+                        ui_common::file_tabs::say_refused(reason, cx);
                     } else if let Err(e) = vfs::rename(source_path, &dest_path) {
                         tracing::error!("Failed to move file: {}", e);
                     } else {
                         tracing::debug!("✓ Moved: {:?} -> {:?}", source_path, dest_path);
                         moves::renamed(source_path, &dest_path, cx);
+                        ui_common::file_tabs::renamed(source_path, &dest_path, cx);
                         self.clipboard_path = None;
                         self.clipboard_operation = None;
                         self.refresh_file_tree(cx);
@@ -694,6 +699,7 @@ impl FileExplorer {
         if let Some(reason) = move_refused(&old_path, &new_path, cx) {
             self.rename_invalid = true;
             tracing::warn!("⚠️ Rename refused: {}", reason);
+            ui_common::file_tabs::say_refused(reason, cx);
             cx.notify();
             return;
         }
@@ -702,6 +708,7 @@ impl FileExplorer {
             Ok(_) => {
                 tracing::debug!("✓ Renamed: {:?} -> {:?}", old_path, new_path);
                 moves::renamed(&old_path, &new_path, cx);
+                ui_common::file_tabs::renamed(&old_path, &new_path, cx);
                 if was_directory {
                     // Keep expansion state under the new folder path
                     if let Some(expanded) = self.expanded_folders.remove(&old_path) {

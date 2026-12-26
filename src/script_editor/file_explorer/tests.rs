@@ -81,6 +81,46 @@ fn a_tab_follows_its_file_and_saves_under_the_new_name(cx: &mut TestAppContext) 
     close(editor, cx);
 }
 
+/// The tabs of the other editors, `kept.txt` open in one.
+struct OtherTabs(std::rc::Rc<std::cell::RefCell<Vec<(PathBuf, PathBuf)>>>);
+
+impl ui_common::file_tabs::FileTabs for OtherTabs {
+    fn rename_refused(&self, path: &Path, _: &App) -> Option<String> {
+        path.ends_with("kept.txt").then(|| "open".to_string())
+    }
+
+    fn renamed(&self, from: &Path, to: &Path, _: &mut App) {
+        self.0
+            .borrow_mut()
+            .push((from.to_path_buf(), to.to_path_buf()));
+    }
+}
+
+#[gpui::test]
+fn the_other_editors_are_asked_before_and_told_after(cx: &mut TestAppContext) {
+    let _guard = lock_tests();
+    cx.update(|cx| ui::init(cx));
+    let told = std::rc::Rc::default();
+    cx.update(|cx| ui_common::file_tabs::install(OtherTabs(std::rc::Rc::clone(&told)), cx));
+    let root = project("others", &["a.txt", "kept.txt", "x/c.txt"]);
+    let (a, b, kept, x) = (
+        root.join("a.txt"),
+        root.join("b.txt"),
+        root.join("kept.txt"),
+        root.join("x"),
+    );
+    let (editor, cx) = open_tabs(&[], cx);
+
+    rename(&editor, &kept, "new.txt", cx);
+    cut_and_paste(&editor, &kept, &x, cx);
+    assert!(kept.exists(), "neither renamed nor moved");
+    rename(&editor, &a, "b.txt", cx);
+    cut_and_paste(&editor, &b, &x, cx);
+    let moved = x.join("b.txt");
+    assert_eq!(*told.borrow(), [(a, b.clone()), (b, moved)]);
+    close(editor, cx);
+}
+
 #[gpui::test]
 fn tabs_follow_a_renamed_folder(cx: &mut TestAppContext) {
     let _guard = lock_tests();
